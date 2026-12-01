@@ -689,6 +689,7 @@ class MainWindow(QMainWindow):
         self.rail.selected.connect(self.go)
         self.dashboard.navigate.connect(self.go)
         self.network_page.navigate.connect(self.go)
+        self.pages["scan"].stack.widget(0).excluded.connect(lambda: self.monitor.apply_settings(settings.load()))
         self.protection_page.changed.connect(lambda: self.monitor.apply_settings(settings.load()))
         self.pages["history"].stack.widget(0).run_requested.connect(lambda: self.go("home"))
         self.appearance.chosen.connect(self.set_theme)

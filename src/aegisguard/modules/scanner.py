@@ -37,16 +37,22 @@ DOC_EXTS = {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".jpg", "
             ".txt", ".mp3", ".mp4"}
 SCRIPT_EXTS = {".ps1", ".bat", ".cmd", ".vbs", ".js", ".hta"}
 
+# Each pattern belongs to a behaviour group. One group on its own is normal for installers and developer tools,
+# so a script is only reported when it combines groups (or uses a technique that is rarely innocent).
 SCRIPT_PATTERNS = {
-    "encoded command": re.compile(r"-enc(odedcommand)?\s+[A-Za-z0-9+/=]{20,}", re.I),
-    "base64 decoding": re.compile(r"frombase64string", re.I),
-    "remote download": re.compile(r"downloadstring|downloadfile|invoke-webrequest|net\.webclient", re.I),
-    "invoke-expression": re.compile(r"\biex\b|invoke-expression", re.I),
-    "certutil download": re.compile(r"certutil[^\n]*-urlcache", re.I),
-    "bitsadmin transfer": re.compile(r"bitsadmin[^\n]*/transfer", re.I),
-    "remote mshta": re.compile(r"mshta[^\n]*https?://", re.I),
-    "hidden window": re.compile(r"-w(indowstyle)?\s+hidden", re.I),
+    "encoded command": ("obfuscation", re.compile(r"-enc(odedcommand)?\s+[A-Za-z0-9+/=]{20,}", re.I)),
+    "base64 decoding": ("obfuscation", re.compile(r"frombase64string", re.I)),
+    "remote download": ("download", re.compile(r"downloadstring|downloadfile|invoke-webrequest|net\.webclient", re.I)),
+    "invoke-expression": ("execution", re.compile(r"\biex\b|invoke-expression", re.I)),
+    "certutil download": ("download", re.compile(r"certutil[^\n]*-urlcache", re.I)),
+    "bitsadmin transfer": ("download", re.compile(r"bitsadmin[^\n]*/transfer", re.I)),
+    "remote mshta": ("download", re.compile(r"mshta[^\n]*https?://", re.I)),
+    "hidden window": ("evasion", re.compile(r"-w(indowstyle)?\s+hidden", re.I)),
 }
+RARELY_INNOCENT = {"encoded command", "certutil download", "bitsadmin transfer", "remote mshta"}
+# .js files are mostly Node/website code that Windows never runs; only Windows Script Host scripts matter
+WSH_MARKERS = re.compile(r"wscript\.|activexobject|shell\.application|scripting\.filesystemobject", re.I)
+IGNORED_PARTS = {"node_modules", "site-packages"}
 
 
 def sha256(path: Path) -> str | None:
@@ -97,7 +103,23 @@ def _script_hits(path: Path) -> list[str]:
         text = path.read_text(encoding="utf-8", errors="ignore")
     except OSError:
         return []
-    return [name for name, rx in SCRIPT_PATTERNS.items() if rx.search(text)]
+    if path.suffix.lower() == ".js" and not WSH_MARKERS.search(text):
+        return []
+    return [name for name, (_, rx) in SCRIPT_PATTERNS.items() if rx.search(text)]
+
+
+def script_severity(hits: list[str]) -> Severity | None:
+    """None means 'normal enough not to report'."""
+    groups = {SCRIPT_PATTERNS[h][0] for h in hits}
+    if len(groups) >= 3:
+        return Severity.HIGH
+    if groups == {"download", "execution"}:  # the classic installer one-liner used by many developer tools
+        return Severity.LOW
+    if len(groups) == 2:
+        return Severity.MEDIUM
+    if any(h in RARELY_INNOCENT for h in hits):
+        return Severity.LOW
+    return None
 
 
 def scan_path(path: Path, res: ScanResult, deep: bool = False) -> None:
@@ -123,9 +145,9 @@ def scan_path(path: Path, res: ScanResult, deep: bool = False) -> None:
 
     # Scripts that combine download / obfuscation / execution tricks
     if ext in SCRIPT_EXTS and size <= MAX_SCRIPT_BYTES:
-        hits = _script_hits(path)
-        if hits:
-            sev = Severity.HIGH if len(hits) >= 3 else Severity.MEDIUM if len(hits) == 2 else Severity.LOW
+        hits = [] if IGNORED_PARTS & {p.lower() for p in path.parts} else _script_hits(path)
+        sev = script_severity(hits) if hits else None
+        if sev:
             res.add(Finding("scanner", "Suspicious script behavior", sev, ", ".join(hits),
                             "Read the script before running it; quarantine it if you don't recognise it.",
                             str(path)))

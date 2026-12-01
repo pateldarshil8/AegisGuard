@@ -76,6 +76,7 @@ class ScanWorker(QThread):
 
 class ScanPage(QWidget):
     """Malware scan: choose Quick / Full / Deep / Custom, then review findings as cards."""
+    excluded = Signal()
     OPTIONS = (
         ("quick", "Quick scan", "Downloads, Desktop, Temp and startup folders. Usually a minute or two."),
         ("full", "Full scan", "Every file on every local drive. Can take an hour or more."),
@@ -216,13 +217,17 @@ class ScanPage(QWidget):
     def finish(self, res: ScanResult):
         self._busy(False)
         self.list.clear()
+        self.cards_by_path: dict[str, QFrame] = {}
         for f in sorted(res.findings, key=lambda f: SEV_RANK[f.severity.value]):
             ref = [None]
             btns = []
             if f.path:
                 btns.append(button("Quarantine", lambda f=f, ref=ref: self._quarantine(f, ref[0])))
+            if f.path:
+                btns.append(button("Never scan this folder", lambda f=f: self._exclude(f), "secondary"))
             btns.append(button("Ignore", lambda ref=ref: self.list.drop(ref[0]), "secondary"))
             ref[0] = finding_card(f.to_dict(), btns)
+            self.cards_by_path[f.path or ""] = ref[0]
             self.list.add(ref[0])
         stopped = res.meta.get("stopped")
         self.list.set_empty("Scan stopped before any threats were found." if stopped else "No threats found.")
@@ -235,6 +240,25 @@ class ScanPage(QWidget):
         self._busy(False)
         self.list.clear()
         self.list.set_empty(f"Scan failed: {msg}")
+
+    def _exclude(self, f: Finding):
+        folder = str(Path(f.path).parent)
+        prefix = folder.rstrip("\\/") + ("\\" if "\\" in folder or ":" in folder else "/")
+        if not require_admin(self):
+            return
+        if QMessageBox.question(self, "Never scan this folder?",
+                                f"AegisGuard will stop scanning and watching everything in:\n\n{folder}\n\n"
+                                "Only do this if you trust that folder. You can undo it in Settings > Protection.") != QMessageBox.Yes:
+            return
+        s = settings.load()
+        if prefix not in s.exclusions:
+            s.exclusions.append(prefix)
+            settings.save(s)
+        for path, card in list(self.cards_by_path.items()):
+            if path.lower().startswith(prefix.lower()):
+                self.list.drop(card)
+                del self.cards_by_path[path]
+        self.excluded.emit()
 
     def _quarantine(self, f: Finding, card: QFrame):
         if not require_admin(self):
