@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import hashlib
 
 from aegisguard.core.models import ScanResult
@@ -86,7 +88,7 @@ def test_script_noise_is_filtered(tmp_path):
     for name, (text, _) in cases.items():
         (tmp_path / name).write_text(text)
         scanner.scan_path(tmp_path / name, res)
-    got = {x.path.split("/")[-1]: x.severity.value for x in res.findings}
+    got = {Path(x.path).name: x.severity.value for x in res.findings}
     assert got == {k: v for k, (_, v) in cases.items() if v}
     nm = tmp_path / "node_modules"
     nm.mkdir()
