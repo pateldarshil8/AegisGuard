@@ -13,6 +13,8 @@ def _default_watch_dirs() -> list[str]:
     home = Path(os.environ.get("USERPROFILE", str(Path.home())))
     return [str(home / "Downloads"), str(home / "Desktop")]
 
+SCHEDULES = ("off", "daily", "weekly", "monthly")
+
 
 @dataclass
 class Settings:
@@ -25,6 +27,8 @@ class Settings:
     min_alert_severity: str = "medium"  # info | low | medium | high | critical
     check_updates: bool = True  # look for a newer release on GitHub when the app opens
     theme: str = "system"  # system | light | dark
+    quick_scan_schedule: str = "daily"  # off | daily | weekly | monthly
+    full_scan_schedule: str = "off"  # off | daily | weekly | monthly
     signature_feed_url: str = "https://mb-api.abuse.ch/v2/files/exports/{auth_key}/recent.csv"
 
 
@@ -43,6 +47,10 @@ def load() -> Settings:
             setattr(s, f.name, raw[f.name])
     if s.theme not in ("system", "light", "dark"):
         s.theme = "system"
+    if s.quick_scan_schedule not in SCHEDULES:
+        s.quick_scan_schedule = "daily"
+    if s.full_scan_schedule not in SCHEDULES:
+        s.full_scan_schedule = "off"
     return s
 
 

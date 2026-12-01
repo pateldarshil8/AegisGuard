@@ -8,12 +8,13 @@ from pathlib import Path
 import psutil
 from PySide6.QtCore import QPointF, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QListWidget, QMessageBox, QProgressBar,
                                QPushButton, QTextEdit, QVBoxLayout, QWidget)
 
 from ..core import config, settings
 from ..core.models import Finding, ScanResult, Severity
-from ..modules import cleanup, firewall, fixer, fwrules, history, netmon, processes, quarantine, remediation, scanner
+from ..modules import (cleanup, firewall, fixer, fwrules, history, netmon, processes, quarantine, remediation, scancache,
+                       scanner, schedule)
 from . import theme
 from .common import (CardList, StatRow, Worker, apply_fix, button, finding_card, full_check, note_label,
                      page_header, panel, require_admin, SEV_RANK)
@@ -58,16 +59,17 @@ class ScanWorker(QThread):
     done = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, mode: str, dirs: list[Path] | None):
+    def __init__(self, mode: str, dirs: list[Path] | None, use_cache: bool = True):
         super().__init__()
-        self.mode, self.dirs, self._stop = mode, dirs, False
+        self.mode, self.dirs, self.use_cache, self._stop = mode, dirs, use_cache, False
 
     def stop(self):
         self._stop = True
 
     def run(self):
         try:
-            self.done.emit(scanner.run(self.dirs, self.mode, lambda n, p: self.progress.emit(n, p), lambda: self._stop))
+            self.done.emit(scanner.run(self.dirs, self.mode, lambda n, p: self.progress.emit(n, p), lambda: self._stop,
+                                    self.use_cache, True))
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
 
@@ -119,6 +121,9 @@ class ScanPage(QWidget):
         fr.addWidget(button("Add folder", self.add_folder, "secondary"))
         fr.addWidget(button("Clear", self.clear_folders, "secondary"))
         lay.addWidget(self.folder_row)
+        self.cache_box = QCheckBox("Skip files that were clean last time and have not changed (much faster repeat scans)")
+        self.cache_box.setChecked(True)
+        lay.addWidget(self.cache_box)
         self.bar = QProgressBar()
         self.bar.setRange(0, 0)
         self.bar.setTextVisible(False)
@@ -183,7 +188,7 @@ class ScanPage(QWidget):
         self._busy(True)
         self.list.clear()
         self.list.set_empty("Scanning...")
-        self.worker = ScanWorker(self.mode, self.custom if self.mode == "custom" else None)
+        self.worker = ScanWorker(self.mode, self.custom if self.mode == "custom" else None, self.cache_box.isChecked())
         self.worker.progress.connect(self.on_progress)
         self.worker.done.connect(self.finish)
         self.worker.failed.connect(self.fail)
@@ -201,6 +206,7 @@ class ScanPage(QWidget):
         self.stop_btn.setEnabled(True)
         self.stop_btn.setText("Stop")
         self.bar.setVisible(on)
+        self.cache_box.setEnabled(not on)
         for b in self.cards.values():
             b.setEnabled(not on)
 
@@ -220,7 +226,8 @@ class ScanPage(QWidget):
             self.list.add(ref[0])
         stopped = res.meta.get("stopped")
         self.list.set_empty("Scan stopped before any threats were found." if stopped else "No threats found.")
-        self.stats.set(0, f"{res.meta.get('files_scanned', 0):,}", "stopped early" if stopped else "complete")
+        self.stats.set(0, f"{res.meta.get('files_scanned', 0):,}", ("stopped early" if stopped else "complete")
+                       + (f", {res.meta['skipped_unchanged']:,} unchanged" if res.meta.get("skipped_unchanged") else ""))
         self.stats.set(1, str(len(res.findings)), _sev_summary(res.findings))
         self.stats.set(2, datetime.now().strftime("%H:%M"), scanner.MODES.get(res.meta.get("mode", ""), ""))
 
@@ -879,6 +886,8 @@ class HistoryPage(QWidget):
         side, self.changes = panel("Since last check")
         top.addWidget(side, 1)
         lay.addLayout(top)
+        self.scans_card, self.scans_lay = panel("Recent scans")
+        lay.addWidget(self.scans_card)
         self.list = CardList("Run a full check from Home to start your history.")
         lay.addWidget(self.list, 1)
         self.refresh()
@@ -904,6 +913,22 @@ class HistoryPage(QWidget):
         else:
             self.changes.addWidget(note_label("No checks yet."))
         self.changes.addStretch(1)
+        _clear(self.scans_lay)
+        t = QLabel("Recent scans")
+        t.setObjectName("cardtitle")
+        self.scans_lay.addWidget(t)
+        scans = history.recent_scans(6)
+        if not scans:
+            self.scans_lay.addWidget(note_label("Scans you run from the Scan page, and scheduled scans, are listed here."))
+        for sc in scans:
+            row = QHBoxLayout()
+            mins, secs = divmod(sc.seconds, 60)
+            row.addWidget(QLabel(sc.started.replace("T", "  ")), 3)
+            row.addWidget(QLabel(scanner.MODES.get(sc.mode, sc.mode) + (" (stopped)" if sc.stopped else "")), 2)
+            row.addWidget(note_label(f"{sc.files:,} files" + (f", {sc.skipped:,} unchanged" if sc.skipped else "")), 3)
+            row.addWidget(note_label(f"{mins}m {secs:02d}s"), 1)
+            row.addWidget(QLabel(f"{sc.findings} finding(s)"), 2)
+            self.scans_lay.addLayout(row)
         self.list.clear()
         for i, run in enumerate(runs[:30]):
             box = QFrame()
@@ -985,3 +1010,117 @@ class ReportsPage(QWidget):
         self.worker.done.connect(lambda _: (self.refresh(), self.gen.setEnabled(True)))
         self.worker.failed.connect(lambda m: (QMessageBox.warning(self, "Report", m), self.gen.setEnabled(True)))
         self.worker.start()
+
+
+class ProtectionPage(QWidget):
+    """Settings > Protection: scheduled scans and exclusions. Changes need the administrator password (if set)."""
+    changed = Signal()
+    LABELS = (("off", "Off"), ("daily", "Every day"), ("weekly", "Every week"), ("monthly", "Every month"))
+
+    def __init__(self):
+        super().__init__()
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(16)
+        lay.addWidget(page_header("Protection", "Choose when AegisGuard scans on its own, and what it should leave alone."))
+        sched, sv = panel("Scheduled scans")
+        sv.addWidget(note_label("Scans run quietly in the background while AegisGuard is open. If the PC was off when one "
+                                "was due, it runs next time. Anything found shows up in Alerts."))
+        self.combos: dict[str, QComboBox] = {}
+        self.status: dict[str, QLabel] = {}
+        for kind, title in (("quick", "Quick scan"), ("full", "Full scan")):
+            row = QHBoxLayout()
+            name = QLabel(title)
+            name.setMinimumWidth(110)
+            row.addWidget(name)
+            box = QComboBox()
+            for key, label in self.LABELS:
+                box.addItem(label, key)
+            box.activated.connect(lambda _=0, k=kind: self._set_schedule(k))
+            row.addWidget(box)
+            st = note_label("")
+            row.addWidget(st, 1)
+            sv.addLayout(row)
+            self.combos[kind], self.status[kind] = box, st
+        lay.addWidget(sched)
+        excl, ev = panel("Exclusions")
+        ev.addWidget(note_label("Files and folders AegisGuard never scans or watches. Only exclude things you trust: "
+                                "malware hidden in an excluded folder will not be found."))
+        self.list = QListWidget()
+        self.list.setMinimumHeight(140)
+        ev.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        row.addWidget(button("Add folder", self.add_folder, "secondary"))
+        row.addWidget(button("Add file", self.add_file, "secondary"))
+        row.addStretch(1)
+        row.addWidget(button("Remove selected", self.remove, "secondary"))
+        ev.addLayout(row)
+        lay.addWidget(excl, 1)
+        cache, cv = panel("Scan memory")
+        cv.addWidget(note_label("To scan faster, AegisGuard remembers files that were clean and unchanged. Clear this if you "
+                                "want the next scan to look at every file again."))
+        cv.addWidget(button("Clear scan memory", self.clear_cache, "secondary"), alignment=Qt.AlignLeft)
+        lay.addWidget(cache)
+        self.refresh()
+
+    def refresh(self):
+        s = settings.load()
+        for kind, box in self.combos.items():
+            box.setCurrentIndex(max(0, box.findData(schedule.frequency(s, kind))))
+            self.status[kind].setText(schedule.describe(s, kind))
+        self.list.clear()
+        self.list.addItems(s.exclusions)
+
+    def _set_schedule(self, kind: str):
+        s = settings.load()
+        new = self.combos[kind].currentData()
+        if new == schedule.frequency(s, kind):
+            return
+        if not require_admin(self):
+            self.refresh()
+            return
+        setattr(s, f"{kind}_scan_schedule", new)
+        settings.save(s)
+        self.changed.emit()
+        self.refresh()
+
+    def _add(self, path: str, is_dir: bool):
+        if not path:
+            return
+        p = str(Path(path))
+        if is_dir:
+            p = p.rstrip("\\/") + ("\\" if "\\" in p or ":" in p else "/")
+        s = settings.load()
+        if p in s.exclusions:
+            return
+        if not require_admin(self):
+            return
+        if QMessageBox.question(self, "Exclude from scanning?",
+                                f"AegisGuard will stop scanning and watching:\n\n{p}\n\nOnly do this for things you trust. Continue?") != QMessageBox.Yes:
+            return
+        s.exclusions.append(p)
+        settings.save(s)
+        self.changed.emit()
+        self.refresh()
+
+    def add_folder(self):
+        self._add(QFileDialog.getExistingDirectory(self, "Choose a folder to exclude"), True)
+
+    def add_file(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a file to exclude")
+        self._add(path, False)
+
+    def remove(self):
+        item = self.list.currentItem()
+        if not item or not require_admin(self):
+            return
+        s = settings.load()
+        if item.text() in s.exclusions:
+            s.exclusions.remove(item.text())
+            settings.save(s)
+            self.changed.emit()
+        self.refresh()
+
+    def clear_cache(self):
+        scancache.clear()
+        QMessageBox.information(self, "Scan memory", "Cleared. The next scan will check every file.")

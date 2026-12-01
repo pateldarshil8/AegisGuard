@@ -9,7 +9,7 @@ from . import __version__
 from .core import config, settings
 from pathlib import Path
 
-from .modules import (cleanup, firewall, fixer, fwrules, health, monitor, netmon, processes, quarantine,
+from .modules import (cleanup, defender, firewall, fixer, fwrules, health, monitor, netmon, processes, quarantine,
                       history, remediation, reports, scanner, signatures, updater)
 
 
@@ -209,6 +209,7 @@ def main(argv: list[str] | None = None) -> int:
     sc = sub.add_parser("scan", help="file scan (quick by default)")
     sc.add_argument("--mode", choices=["quick", "full", "deep"], default="quick",
                     help="quick: common malware locations; full: every local drive; deep: full plus stricter checks")
+    sc.add_argument("--no-cache", action="store_true", help="re-scan files even if unchanged since a clean scan")
     sc.add_argument("--path", action="append", help="scan this folder instead (repeatable)")
     sub.add_parser("procs", help="check running processes for signs of malware (read-only)")
     bp = sub.add_parser("block", help="block a program (full .exe path) or internet IP in Windows Firewall")
@@ -217,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("target")
     sub.add_parser("rules", help="list AegisGuard firewall block rules")
     sub.add_parser("firewall", help="audit Windows Firewall state")
+    sub.add_parser("defender", help="check Windows Defender is on and up to date")
     sub.add_parser("audit", help="check for risky system settings (read-only)")
     fx = sub.add_parser("fix", help="propose fixes and apply the ones you approve")
     fx.add_argument("--yes", action="store_true", help="approve all (use with care)")
@@ -281,11 +283,12 @@ def main(argv: list[str] | None = None) -> int:
         return _watch(args.watch)
 
     scan_mode = getattr(args, "mode", "quick")
-    scan_run = (lambda: scanner.run([Path(p) for p in args.path], scan_mode)) if getattr(args, "path", None) \
-        else (lambda: scanner.run(mode=scan_mode))
-    runners = {"health": [health.run], "scan": [scan_run], "procs": [processes.run], "firewall": [firewall.run],
+    scan_run = (lambda: scanner.run([Path(p) for p in args.path], scan_mode, use_cache=not args.no_cache, log=True)) if getattr(args, "path", None) \
+        else (lambda: scanner.run(mode=scan_mode, use_cache=not getattr(args, "no_cache", False),
+                                       log=args.cmd == "scan"))
+    runners = {"health": [health.run], "scan": [scan_run], "procs": [processes.run], "firewall": [firewall.run], "defender": [defender.run],
                "audit": [fixer.run], "net": [netmon.run],
-               "full": [health.run, lambda: scanner.run(mode="quick"), processes.run, firewall.run, fixer.run, netmon.run]}[args.cmd]
+               "full": [health.run, lambda: scanner.run(mode="quick"), processes.run, firewall.run, defender.run, fixer.run, netmon.run]}[args.cmd]
     merged = reports.merge([r() for r in runners])
     md, _ = reports.write(merged)
     for f in merged.findings:

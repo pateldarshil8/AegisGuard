@@ -20,7 +20,7 @@ Everything that changes your system asks first. The scanner and monitors are rea
 
 ## Look and feel
 
-Settings > Appearance switches between System, Light and Dark. System follows the Windows app mode and changes with it. Navigation is the icon rail on the left; related pages share tabs (Scan: Malware scan and Processes; Network: Connections and Firewall; History: History and Reports; Settings: Appearance, Administrator and Updates).
+Settings > Appearance switches between System, Light and Dark. System follows the Windows app mode and changes with it. Navigation is the icon rail on the left; related pages share tabs (Scan: Malware scan and Processes; Network: Connections and Firewall; History: History and Reports; Settings: Appearance, Protection, Administrator and Updates).
 
 ## Administrator password
 
@@ -41,7 +41,7 @@ Installed copies check GitHub Releases for new versions. A popup appears when yo
 `aegisguard-cli` (installed) or `aegisguard` (from source):
 
 ```
-full | scan [--mode quick|full|deep] [--path DIR] | procs | net [--watch N] | firewall | audit
+defender | full | scan [--mode quick|full|deep] [--path DIR] | procs | net [--watch N] | firewall | audit
 fix | block <exe-or-ip> | unblock <rule> | rules
 quarantine list|add|restore|delete | cleanup | space | history
 update-signatures | monitor | ui
@@ -65,3 +65,9 @@ Building the installer: see [docs/BUILDING.md](docs/BUILDING.md). Threat feed se
 
 ## Author
 Darshil Patel - [GitHub](https://github.com/pateldarshil8)
+
+## Scheduled scans, exclusions and scan memory
+Settings > Protection sets a quick and/or full scan to run on its own every day, week or month while AegisGuard is open (missed scans run next time it opens). Exclusions are files and folders that are never scanned or watched. Repeat scans skip files that were clean and have not changed since (`scan --no-cache` or "Clear scan memory" forces a full re-check). Changing schedules or exclusions asks for the administrator password when one is set.
+
+## Windows Defender status and scan history
+AegisGuard works alongside Windows Defender. `aegisguard defender` (and every full check) reads whether Defender and real-time protection are on and how old its definitions are; it never changes them. History > Recent scans lists each manual or scheduled scan with its type, duration, file count and findings.

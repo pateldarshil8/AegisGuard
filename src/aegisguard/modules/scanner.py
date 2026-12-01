@@ -8,11 +8,13 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 from ..core import config, settings
 from ..core.models import Finding, ScanResult, Severity
+from . import scancache
 
 # Known-bad SHA-256 hashes. The EICAR hash lets you verify detection safely.
 # Add your own in data\threat_hashes.txt (one per line: "<sha256> <name>").
@@ -179,17 +181,22 @@ def _walk(root: Path, skip: tuple[str, ...], skip_names: set[str], mode: str):
 
 def run(dirs: list[Path] | None = None, mode: str = "quick",
         progress: Callable[[int, str], None] | None = None,
-        cancelled: Callable[[], bool] | None = None) -> ScanResult:
+        cancelled: Callable[[], bool] | None = None, use_cache: bool = True, log: bool = False) -> ScanResult:
     """Scan folders and return findings. mode: quick | full | deep | custom (dirs given = custom).
 
     progress(count, current_path) is called regularly; cancelled() returning True stops the scan early.
+    log=True adds the scan to the scan history shown on the History page.
+    use_cache skips files that scanned clean before and have not changed since (same threat list, same or stricter scan).
     """
     res = ScanResult()
+    t0 = time.monotonic()
     KNOWN_BAD.update(load_known_bad())
     if dirs:
         mode = "custom" if mode == "quick" else mode
     roots = list(dirs) if dirs else targets(mode)
-    skip = (str(config.QUARANTINE_DIR).lower(), *(e.lower() for e in settings.load().exclusions))
+    skip = (str(config.QUARANTINE_DIR).lower(), *(e.lower() for e in settings.load().exclusions if e.strip()))
+    cache = scancache.ScanCache(scancache.signature_key(KNOWN_BAD), scancache.LEVELS.get(mode, 1)) if use_cache else None
+    skipped = 0
     skip_names = config.SCAN_SKIP_NAMES if mode in ("full", "deep") else set()
     deep = mode == "deep"
     count = 0
@@ -207,12 +214,28 @@ def run(dirs: list[Path] | None = None, mode: str = "quick",
                 count += 1
                 if progress and count % 200 == 0:
                     progress(count, str(p))
+                if cache and cache.is_clean(p):
+                    skipped += 1
+                    continue
+                before = len(res.findings)
                 scan_path(p, res, deep)
+                if cache:
+                    cache.mark_clean(p) if len(res.findings) == before else cache.forget(p)
         except OSError:
             continue
+    if cache:
+        cache.close()
     if progress:
         progress(count, "")
     res.meta["files_scanned"] = count
     res.meta["mode"] = mode
     res.meta["stopped"] = stopped
+    res.meta["skipped_unchanged"] = skipped
+    res.meta["seconds"] = int(time.monotonic() - t0)
+    if log:
+        try:
+            from . import history
+            history.record_scan(mode, res.meta["seconds"], count, skipped, len(res.findings), stopped)
+        except Exception:
+            pass  # history is a nicety; never fail a scan over it
     return res

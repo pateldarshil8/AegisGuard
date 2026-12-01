@@ -27,7 +27,7 @@ from ..core.scoring import security_score
 from . import theme
 from .common import (SEV_RANK, Worker, chip, full_check, heading, is_admin, require_admin, route)
 from .pages import (AlertsPage, CleanupPage, FirewallPage, FixesPage, HistoryPage, NetworkPage, ProcessesPage,
-                    QuarantinePage, ReportsPage, ScanPage, TrendWidget)
+                    ProtectionPage, QuarantinePage, ReportsPage, ScanPage, TrendWidget)
 from ..modules import history, monitor, updater
 
 
@@ -602,7 +602,7 @@ class SectionPage(QWidget):
 
     def refresh_current(self):
         w = self.stack.currentWidget()
-        if isinstance(w, (QuarantinePage, HistoryPage, ReportsPage, AdminPage)):
+        if isinstance(w, (QuarantinePage, HistoryPage, ReportsPage, AdminPage, ProtectionPage)):
             w.refresh()
 
     def set_badge(self, i: int, on: bool):
@@ -666,6 +666,7 @@ class MainWindow(QMainWindow):
         self.updates_page = UpdatesPage()
         self.dashboard = DashboardPage()
         self.network_page = NetworkPage()
+        self.protection_page = ProtectionPage()
         self.appearance = AppearancePage()
         self.pages = {
             "home": self.dashboard,
@@ -676,10 +677,11 @@ class MainWindow(QMainWindow):
             "cleanup": CleanupPage(),
             "alerts": self.alerts_page,
             "history": SectionPage([("History", HistoryPage()), ("Reports", ReportsPage())]),
-            "settings": SectionPage([("Appearance", self.appearance), ("Administrator", AdminPage()),
+            "settings": SectionPage([("Appearance", self.appearance), ("Protection", self.protection_page),
+                                     ("Administrator", AdminPage()),
                                      ("Updates", self.updates_page)]),
         }
-        self.UPDATES_TAB = 2
+        self.UPDATES_TAB = 3
         self.stack = QStackedWidget()
         for key in self.ORDER:
             self.stack.addWidget(self.pages[key])
@@ -687,6 +689,7 @@ class MainWindow(QMainWindow):
         self.rail.selected.connect(self.go)
         self.dashboard.navigate.connect(self.go)
         self.network_page.navigate.connect(self.go)
+        self.protection_page.changed.connect(lambda: self.monitor.apply_settings(settings.load()))
         self.pages["history"].stack.widget(0).run_requested.connect(lambda: self.go("home"))
         self.appearance.chosen.connect(self.set_theme)
         lay.addWidget(self.rail)
@@ -712,7 +715,7 @@ class MainWindow(QMainWindow):
                 page.show_tab(tab)
             else:
                 page.refresh_current()
-        elif isinstance(page, (QuarantinePage, HistoryPage, ReportsPage, AdminPage)):
+        elif isinstance(page, (QuarantinePage, HistoryPage, ReportsPage, AdminPage, ProtectionPage)):
             page.refresh()
 
     def set_theme(self, choice: str):

@@ -21,7 +21,7 @@ from typing import Callable
 
 from ..core import config, settings as settings_mod
 from ..core.models import Finding, ScanResult
-from . import firewall, fixer, health, netmon, processes, reports, scanner, signatures
+from . import defender, firewall, fixer, health, netmon, processes, reports, scanner, schedule, signatures
 
 SEVERITY_RANK = {"info": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
 SKIP_EXT = {".crdownload", ".part", ".partial", ".tmp", ".download"}  # downloads still in progress
@@ -33,7 +33,7 @@ class FileWatcher:
     def __init__(self, dirs: list[str], exclusions: list[str] | None = None, max_depth: int = 3,
                  now: Callable[[], float] = time.time, settle_seconds: float = 1.0):
         self.dirs = [Path(d) for d in dirs]
-        self.exclusions = tuple(e.lower() for e in (exclusions or []))
+        self.exclusions = tuple(e.lower() for e in (exclusions or []) if e.strip())
         self.max_depth, self.now, self.settle = max_depth, now, settle_seconds
         self.state: dict[str, int] = {}
         self.baselined = False
@@ -83,15 +83,16 @@ class Task:
     last: float = float("-inf")
 
 
-def default_tasks(s: settings_mod.Settings) -> list[Task]:
+def default_tasks(s: settings_mod.Settings, scans: schedule.ScheduledScans | None = None) -> list[Task]:
     watcher = FileWatcher(s.watch_dirs, s.exclusions)
     return [
         Task("files", s.file_poll_seconds, watcher.poll),
         Task("processes", s.process_seconds, processes.run),
         Task("network", s.network_seconds, netmon.run),
+        Task("scheduled-scans", 60, scans.tick if scans else ScanResult),
         Task("signatures", 6 * 3600, lambda: signatures.auto_update(s)),
         Task("audit", s.audit_minutes * 60,
-             lambda: reports.merge([scanner.run(), fixer.run(), firewall.run(), health.run()])),
+             lambda: reports.merge([scanner.run(), fixer.run(), firewall.run(), defender.run(), health.run()])),
     ]
 
 
@@ -100,12 +101,22 @@ class Monitor:
                  tasks: list[Task] | None = None, clock: Callable[[], float] = time.monotonic):
         self.settings = s or settings_mod.load()
         self.on_alert, self.clock = on_alert, clock
-        self.tasks = tasks if tasks is not None else default_tasks(self.settings)
+        self._stop = threading.Event()
+        self.scans = schedule.ScheduledScans(lambda: self.settings, self._stop)
+        self.tasks = tasks if tasks is not None else default_tasks(self.settings, self.scans)
         self.min_rank = SEVERITY_RANK.get(self.settings.min_alert_severity, 2)
         self.seen: set[tuple] = set()
         self.errors: list[str] = []
-        self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+
+    def apply_settings(self, s: settings_mod.Settings) -> None:
+        """Pick up changed settings (schedules, exclusions, alert level) without restarting protection."""
+        self.settings = s
+        self.min_rank = SEVERITY_RANK.get(s.min_alert_severity, 2)
+        for t in self.tasks:
+            watcher = getattr(t.fn, "__self__", None)
+            if isinstance(watcher, FileWatcher):
+                watcher.exclusions = tuple(e.lower() for e in s.exclusions if e.strip())
 
     def tick(self) -> list[Finding]:
         """Run every task that is due; return the findings that are new and severe enough to alert on."""

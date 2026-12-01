@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QLabel, QLineE
 
 from ..core import admin
 from ..core.models import ScanResult
-from ..modules import fixer, firewall, health, history, netmon, processes, reports, scanner
+from ..modules import defender, fixer, firewall, health, history, netmon, processes, reports, scanner
 from . import theme
 
 SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
@@ -56,7 +56,7 @@ def require_admin(parent) -> bool:
 
 
 def full_check() -> ScanResult:
-    merged = reports.merge([health.run(), scanner.run(), processes.run(), firewall.run(), fixer.run(), netmon.run()])
+    merged = reports.merge([health.run(), scanner.run(), processes.run(), firewall.run(), defender.run(), fixer.run(), netmon.run()])
     reports.write(merged)
     _, prev = history.record(merged)
     merged.meta["prev_score"] = prev.score if prev else None

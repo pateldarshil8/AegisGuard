@@ -83,3 +83,35 @@ def changes(prev: Run, cur: Run) -> tuple[list[dict], list[dict]]:
     before, after = {_key(d) for d in prev.findings}, {_key(d) for d in cur.findings}
     return ([d for d in cur.findings if _key(d) not in before],
             [d for d in prev.findings if _key(d) not in after])
+
+
+@dataclass
+class ScanRecord:
+    started: str
+    mode: str
+    seconds: int
+    files: int
+    skipped: int
+    findings: int
+    stopped: bool
+
+
+def record_scan(mode: str, seconds: float, files: int, skipped: int, findings: int, stopped: bool) -> None:
+    with closing(_connect()) as con:
+        con.execute("CREATE TABLE IF NOT EXISTS scans (id INTEGER PRIMARY KEY AUTOINCREMENT, started TEXT, mode TEXT, "
+                    "seconds INTEGER, files INTEGER, skipped INTEGER, findings INTEGER, stopped INTEGER)")
+        con.execute("INSERT INTO scans (started, mode, seconds, files, skipped, findings, stopped) VALUES (?,?,?,?,?,?,?)",
+                    (datetime.now().isoformat(timespec="seconds"), mode, int(seconds), files, skipped, findings, int(stopped)))
+        con.execute("DELETE FROM scans WHERE id NOT IN (SELECT id FROM scans ORDER BY id DESC LIMIT 100)")
+        con.commit()
+
+
+def recent_scans(limit: int = 8) -> list[ScanRecord]:
+    """Newest first. Empty if no scan has been recorded yet."""
+    with closing(_connect()) as con:
+        try:
+            rows = con.execute("SELECT started, mode, seconds, files, skipped, findings, stopped FROM scans "
+                               "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        except sqlite3.OperationalError:
+            return []
+    return [ScanRecord(r[0], r[1], r[2], r[3], r[4], r[5], bool(r[6])) for r in rows]
